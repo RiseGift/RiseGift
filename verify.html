@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RiseGift — Provably Fair verifier</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, Segoe UI, Roboto, sans-serif;
+    background: radial-gradient(circle at 50% 0%, #16123a, #07061a 60%); color: #e6e6ea;
+    display: flex; justify-content: center; padding: 28px 16px 60px;
+  }
+  .wrap { width: 100%; max-width: 520px; }
+  .head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .head svg { width: 30px; height: 30px; color: #35d07f; }
+  h1 { font-size: 21px; margin: 0; }
+  .sub { color: #8b90c4; font-size: 13px; line-height: 1.5; margin: 6px 0 20px; }
+  label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .5px;
+    color: #8b90c4; margin: 14px 0 5px; }
+  input {
+    width: 100%; padding: 11px 13px; border-radius: 10px; font-family: monospace; font-size: 13px;
+    color: #fff; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.12);
+  }
+  input:focus { outline: none; border-color: #7c5cff; }
+  .two { display: flex; gap: 10px; }
+  .two > div { flex: 1; }
+  button {
+    width: 100%; margin-top: 22px; padding: 14px; border: 0; border-radius: 12px; cursor: pointer;
+    font-size: 15px; font-weight: 700; color: #07061a;
+    background: linear-gradient(180deg,#7ef5b0,#35d07f);
+  }
+  .out { margin-top: 22px; border-radius: 14px; border: 1px solid rgba(255,255,255,.1);
+    background: rgba(255,255,255,.03); padding: 16px; display: none; }
+  .out.show { display: block; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0;
+    border-bottom: 1px dashed rgba(255,255,255,.08); font-size: 13px; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { color: #8b90c4; flex: none; }
+  .row .v { font-family: monospace; word-break: break-all; text-align: right; }
+  .verdict { margin-top: 14px; padding: 13px; border-radius: 10px; text-align: center;
+    font-weight: 700; font-size: 15px; }
+  .verdict.ok { background: rgba(53,208,127,.14); color: #7ef5b0; border: 1px solid rgba(53,208,127,.4); }
+  .verdict.bad { background: rgba(255,92,92,.14); color: #ff8f8f; border: 1px solid rgba(255,92,92,.4); }
+  .verdict.info { background: rgba(124,92,255,.14); color: #c9c4ff; border: 1px solid rgba(124,92,255,.4); }
+  .foot { text-align: center; color: #6b6f96; font-size: 12px; margin-top: 26px; line-height: 1.6; }
+  code { background: rgba(255,255,255,.07); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <h1>RiseGift · Provably Fair</h1>
+  </div>
+  <p class="sub">Проверь любой раунд соло-режима. Возьми данные из окна <b>«Provably Fair»</b> в игре (после краха раунда раскрывается <code>server_seed</code>) и вставь сюда. Всё считается локально в браузере — ничего никуда не отправляется.</p>
+
+  <label>Server Seed (раскрытый после раунда)</label>
+  <input id="serverSeed" placeholder="3f9c...e21" autocomplete="off">
+
+  <label>Client Seed</label>
+  <input id="clientSeed" value="RiseGift-Provably-Fair-v1" autocomplete="off">
+
+  <div class="two">
+    <div>
+      <label>Nonce (номер раунда)</label>
+      <input id="nonce" placeholder="12345" inputmode="numeric" autocomplete="off">
+    </div>
+    <div>
+      <label>Ожидаемый икс (не обяз.)</label>
+      <input id="expCrash" placeholder="4.27" inputmode="decimal" autocomplete="off">
+    </div>
+  </div>
+
+  <label>Опубликованный хеш до раунда (не обяз.)</label>
+  <input id="expHash" placeholder="8a1b... (SHA-256 seed'а)" autocomplete="off">
+
+  <button onclick="verify()">Проверить раунд</button>
+
+  <div class="out" id="out">
+    <div class="row"><span class="k">SHA-256(server_seed)</span><span class="v" id="oHash"></span></div>
+    <div class="row"><span class="k">Вычисленный икс</span><span class="v" id="oCrash"></span></div>
+    <div class="verdict" id="verdict"></div>
+  </div>
+
+  <div class="foot">
+    Формула: <code>r = HMAC-SHA256(seed, "client:nonce")[:16] / 2⁶⁴</code>,<br>
+    затем <code>x = 0.95 / (1 − r)</code> (и ~5% раундов = мгновенный крах 1.00).<br>
+    По хешу икс предсказать нельзя — только проверить постфактум.
+  </div>
+</div>
+
+<script>
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function hmacSha256Hex(key, msg) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode(key),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, enc.encode(msg));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function round2(x) { return Math.round(x * 100) / 100; }  // сервер округляет так же
+
+async function crashFromSeed(serverSeed, clientSeed, nonce) {
+  const digest = await hmacSha256Hex(serverSeed, clientSeed + ':' + nonce);
+  // первые 16 hex-символов = 64 бита; делим на 2^64 -> r в [0,1)
+  const r = Number(BigInt('0x' + digest.slice(0, 16))) / Math.pow(2, 64);
+  if (r < 0.05) return 1.0;
+  // порядок множителей как на сервере: (1/(1-r)) * 0.95
+  return Math.max(1.0, Math.min(1000.0, round2((1 / (1 - r)) * 0.95)));
+}
+
+async function verify() {
+  const serverSeed = document.getElementById('serverSeed').value.trim();
+  const clientSeed = document.getElementById('clientSeed').value.trim();
+  const nonce = document.getElementById('nonce').value.trim();
+  const expHash = document.getElementById('expHash').value.trim().toLowerCase();
+  const expCrash = document.getElementById('expCrash').value.trim();
+  const out = document.getElementById('out');
+  const verdict = document.getElementById('verdict');
+
+  if (!serverSeed || !clientSeed || nonce === '') {
+    out.classList.add('show');
+    document.getElementById('oHash').textContent = '—';
+    document.getElementById('oCrash').textContent = '—';
+    verdict.className = 'verdict bad';
+    verdict.textContent = 'Заполни server seed, client seed и nonce';
+    return;
+  }
+
+  const hash = await sha256Hex(serverSeed);
+  const crash = await crashFromSeed(serverSeed, clientSeed, parseInt(nonce, 10));
+
+  document.getElementById('oHash').textContent = hash;
+  document.getElementById('oCrash').textContent = 'x' + crash.toFixed(2);
+  out.classList.add('show');
+
+  const checks = [];
+  if (expHash) checks.push(hash === expHash);
+  if (expCrash) checks.push(Math.abs(crash - parseFloat(expCrash)) < 0.011);
+
+  if (!checks.length) {
+    verdict.className = 'verdict info';
+    verdict.textContent = 'Посчитано. Впиши хеш и/или икс, чтобы получить вердикт.';
+  } else if (checks.every(Boolean)) {
+    verdict.className = 'verdict ok';
+    verdict.textContent = '✅ ЧЕСТНО — раунд подтверждён';
+  } else {
+    verdict.className = 'verdict bad';
+    verdict.textContent = '❌ НЕ совпало — данные не соответствуют';
+  }
+}
+</script>
+</body>
+</html>
